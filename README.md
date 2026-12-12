@@ -38,6 +38,7 @@ A visual Agentic AI workflow platform for designing and executing multi-step AI 
 - **PDF knowledge base**: upload → PyMuPDF text extraction → overlap-chunked embedding → ChromaDB per-workflow collections
 - **Agentic orchestration**: `WorkflowOrchestrator` traverses the saved edge graph, executes each connected node, and accumulates context across stages
 - **Real-time LLM streaming**: Server-Sent Events (SSE) deliver token-by-token responses to the UI (~800 ms to first token)
+- **Voice chat** with microphone dictation, editable transcripts, and spoken replies alongside the streamed text
 - **Dual LLM + embedding support**: Google Gemini (`gemini-2.5-flash`, `gemini-embedding-001`) and OpenAI (`gpt-3.5-turbo`, `text-embedding-ada-002`), plus a mock provider for local development
 - **Per-node configuration**: custom prompt templates, top-K retrieval, output format (`text` / `json` / `markdown`)
 - **Chat session management**: full CRUD: create, rename, delete, and switch named sessions per workflow
@@ -137,7 +138,7 @@ ai-workflow-builder/
 
 ## Quick Start
 
-**Prerequisites:** Python 3.11, Node.js 18+, PostgreSQL 16+ (database named `workflow_builder`), or Docker
+**Prerequisites:** Python 3.11, Node.js 20+, PostgreSQL 16+ (database named `workflow_builder`), or Docker
 
 > **Note (Windows):** ChromaDB 0.5.x requires Python 3.11. Pre-built wheels are unavailable for 3.12+ without C++ Build Tools.
 
@@ -147,21 +148,33 @@ ai-workflow-builder/
 cd backend
 python -m venv venv && source venv/bin/activate  # Windows: .\venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env          # set DATABASE_URL and an LLM API key
-alembic upgrade head
+cp .env.example .env          # set DATABASE_URL and choose an LLM provider
 python -m uvicorn app.main:app --reload
 ```
 
 API → `http://localhost:8000` · Swagger UI → `http://localhost:8000/docs`
 
+The backend initializes tables on startup for local development. Set `LLM_PROVIDER=mock` and `EMBEDDING_PROVIDER=mock` in `backend/.env` to run without provider keys.
+
 ### Frontend
 
 ```bash
 cd frontend
-npm install && npm run dev
+npm ci && npm run dev
 ```
 
 App → `http://localhost:5173`
+
+### Voice chat
+
+1. Save your workflow and open **Test Workflow**.
+2. Select the microphone button (**Start dictation**), grant microphone access, and speak. Select **Stop dictation** to finish early.
+3. Review or edit the transcript in the message field, then send it. The answer streams as text and plays aloud after the stream completes when voice replies are enabled.
+4. Use **Mute voice replies** to silence playback and future replies, **Unmute voice replies** to resume automatic playback for future replies, **Stop playback** to interrupt the current answer, and **Play reply** to listen to a saved answer.
+
+The first successful dictation enables spoken replies unless you already chose a preference. The browser remembers that preference. You can enable spoken replies for typed messages, too.
+
+Dictation requires HTTPS or localhost, microphone permission, and a browser that supports the Web Speech API. Try a current version of Chrome or Safari. Dictation and playback use your browser’s preferred language and available speech services. The browser may send microphone audio to its speech provider. The app sends the reviewed transcript to the workflow API and stores the conversation as text. You can keep typing if microphone access or speech recognition is unavailable.
 
 ### Docker
 
@@ -195,11 +208,20 @@ Copy `backend/.env.example` to `backend/.env`:
 ## Testing
 
 ```bash
-# Unit tests with coverage (50 tests, 85% coverage)
-cd backend && pytest tests/ --cov=app -q
+# Run from backend/
+pytest tests/ --cov=app -q
 
-# End-to-end (requires a running server and at least one LLM key configured)
-cd backend && python e2e_test.py
+# Run against a local server configured with mock LLM and embedding providers
+python e2e_test.py --mock
 ```
 
-The E2E script covers: workflow creation → PDF upload → ChromaDB ingestion → build validation → chat session → SSE message stream → response assertion.
+The API test covers workflow creation, PDF upload, ChromaDB ingestion, build validation, chat creation, SSE completion, and persisted history. Run it against a development database since it creates test records. For a live pricing answer, configure a supported LLM provider and run `python e2e_test.py` without `--mock`.
+
+With the backend and Vite dev server running, run the browser tests from `frontend/`.
+
+```bash
+npx playwright-core install chromium
+npm run test:voice
+```
+
+Set `CHROMIUM_EXECUTABLE` to use an installed Chromium binary or `APP_URL` to use a different frontend origin. The tests exercise the real workflow API and simulate browser speech events to verify dictation, edited transcripts, SSE, playback controls, permission denial, and typed fallback. For a device check, follow the voice chat steps with a real microphone and speakers, including muting during an answer and replaying it after unmuting.

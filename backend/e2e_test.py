@@ -1,5 +1,10 @@
 import requests, json, sys
+from argparse import ArgumentParser
 from uuid import uuid4
+
+parser = ArgumentParser()
+parser.add_argument('--mock', action='store_true', help='Expect a mock LLM reply with retrieved PDF context')
+args = parser.parse_args()
 
 BASE = 'http://localhost:8000'
 ERRORS = []
@@ -117,23 +122,35 @@ step('POST .../message (status)', r8.status_code == 200, f'HTTP {r8.status_code}
 
 if r8.status_code == 200:
     full_response = ''
+    completed = False
+    stream_error = None
     for line in r8.iter_lines():
         if line:
             line_str = line.decode('utf-8')
             if line_str.startswith('data: '):
                 data = line_str[6:]
                 if data == '[DONE]':
+                    completed = True
                     break
-                try:
-                    parsed = json.loads(data)
-                    if 'token' in parsed:
-                        full_response += parsed['token']
-                except:
-                    pass
+                parsed = json.loads(data)
+                if 'error' in parsed:
+                    stream_error = parsed['error']
+                    break
+                full_response += parsed.get('token', '')
+    step('Stream completes without error', completed and stream_error is None, stream_error or '')
     step('Stream response non-empty', len(full_response) > 10, f'{len(full_response)} chars')
     print(f'  Response: {full_response[:500]}')
-    has_pricing = '99' in full_response or 'Pro' in full_response or 'pricing' in full_response.lower()
-    step('Response contains pricing info from KB', has_pricing)
+    if args.mock:
+        has_context = 'mock response' in full_response and 'Knowledge Base Test' in full_response
+        step('Mock reply includes context retrieved from the PDF', has_context)
+    else:
+        has_pricing = '99' in full_response or 'Pro' in full_response or 'pricing' in full_response.lower()
+        step('Response contains pricing info from KB', has_pricing)
+
+    history = requests.get(f'{BASE}/api/workflows/{wf_id}/chat/{chat_id}', timeout=10)
+    messages = history.json().get('messages', []) if history.ok else []
+    step('Chat history stores the streamed reply', len(messages) == 2
+         and messages[-1]['role'] == 'assistant' and messages[-1]['content'] == full_response)
 else:
     print(f'  Error: {r8.text[:300]}')
 

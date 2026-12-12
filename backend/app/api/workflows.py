@@ -393,10 +393,10 @@ async def send_message(
         workflow.edges = edges_snapshot
 
         async def generate_stream():
-            orchestrator = WorkflowOrchestrator()
             assistant_content = ""
 
             try:
+                orchestrator = WorkflowOrchestrator()
                 async for token in orchestrator.run_workflow(workflow, message.content, db):
                     assistant_content += token
                     yield f"data: {StreamToken(token=token).model_dump_json()}\n\n"
@@ -411,9 +411,11 @@ async def send_message(
 
             except Exception as e:
                 logger.error(f"Error in stream generation: {str(e)}")
-                yield f"data: {{'error': '{str(e)}'}}\n\n"
-            finally:
-                yield "data: [DONE]\n\n"
+                db.rollback()
+                yield f"data: {json.dumps({'error': 'Failed to generate a workflow response.'})}\n\n"
+                return
+
+            yield "data: [DONE]\n\n"
 
         return StreamingResponse(generate_stream(), media_type="text/event-stream")
 

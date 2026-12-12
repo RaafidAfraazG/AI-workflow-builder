@@ -95,11 +95,12 @@ class ApiClient {
     return response.json()
   }
 
-  async *sendMessage(workflowId: string, chatId: string, message: string): AsyncGenerator<string, void, unknown> {
+  async *sendMessage(workflowId: string, chatId: string, message: string, signal?: AbortSignal): AsyncGenerator<string, void, unknown> {
     const response = await fetch(`${API_BASE}/workflows/${workflowId}/chat/${chatId}/message`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content: message }),
+      signal,
     })
 
     if (!response.ok) throw new Error('Failed to send message')
@@ -107,32 +108,33 @@ class ApiClient {
     const reader = response.body?.getReader()
     const decoder = new TextDecoder()
 
-    if (!reader) return
+    if (!reader) throw new Error('Chat response has no stream')
 
+    let buffer = ''
     try {
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) throw new Error('Chat response ended before completion')
 
-        const chunk = decoder.decode(value)
-        const lines = chunk.split('\n')
+        buffer += decoder.decode(value, { stream: true })
+        const events = buffer.split(/\r?\n\r?\n/)
+        buffer = events.pop() ?? ''
 
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6)
-            if (data === '[DONE]') return
-            try {
-              const parsed = JSON.parse(data)
-              if (parsed.token) {
-                yield parsed.token
-              }
-            } catch (e) {
-              console.warn('Failed to parse SSE data:', data)
-            }
-          }
+        for (const event of events) {
+          const data = event.split(/\r?\n/)
+            .filter(line => line.startsWith('data:'))
+            .map(line => line.slice(5).replace(/^ /, ''))
+            .join('\n')
+          if (!data) continue
+          if (data === '[DONE]') return
+
+          const payload = JSON.parse(data)
+          if (typeof payload.error === 'string') throw new Error(payload.error)
+          if (typeof payload.token === 'string') yield payload.token
         }
       }
     } finally {
+      await reader.cancel().catch(() => {})
       reader.releaseLock()
     }
   }
@@ -182,13 +184,14 @@ class ApiClient {
   async searchKnowledgeBase(
   query: string,
   collection: string = 'default',
-  topK: number = 5
+  topK: number = 5,
+  signal?: AbortSignal
 ): Promise<KnowledgeBaseSearchResult[]> {
   const url = `${API_BASE}/kb/search?query=${encodeURIComponent(query)}&collection=${encodeURIComponent(
     collection
   )}&top_k=${topK}`
 
-  const response = await fetch(url)
+  const response = await fetch(url, { signal })
   if (!response.ok) {
     const txt = await response.text().catch(() => '')
     throw new Error(`Failed to search knowledge base${txt ? `: ${txt}` : ''}`)
